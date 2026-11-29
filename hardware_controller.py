@@ -18,33 +18,29 @@ except ImportError:
 
 
 # --- PIN MAPPING (BCM Numbering) ---
-BOOST_PWM_PIN = 18     # Physical Pin 12 (Arduino Pin 10 = signalpin)
+BOOST_PWM_PIN = 18     # Physical Pin 12 -> Boost Board Pin 5 (In A, 20 kHz PWM)
 
 BUTTON_PINS = {
-    "LEFT": 17,        # Physical Pin 11 (Arduino sol1 = Pin 2)
-    "RIGHT": 27,       # Physical Pin 13 (Arduino sol2 = Pin 3)
-    "ROTATE_CW": 22,   # Physical Pin 15 (Arduino sol3 = Pin 4 -> SNES 'A' button)
-    #"ROTATE_CCW": 23,  # Physical Pin 16 (DISABLED)
-    "DROP": 23,        # Physical Pin 18 (Arduino sol5 = Pin 6 -> SNES D-pad DOWN)
+    "LEFT": 17,        # Physical Pin 11
+    "RIGHT": 27,       # Physical Pin 13
+    "ROTATE_CW": 22,   # Physical Pin 15 -> SNES 'A' button
+    "DROP": 23,        # Physical Pin 16 -> SNES D-pad DOWN
 }
 
 ENABLE_DROP_SOLENOID = True
 ENABLE_CCW_SOLENOID = False
-ENABLE_BOOST_PWM = False  # OFF while running directly on the 12V power supply!
+ENABLE_BOOST_PWM = True   # ON-DEMAND: only switches while firing solenoids!
 
 # Hard coil-safety & overshoot limits for the DROP solenoid (seconds)
 MIN_DROP_HOLD_S = 0.080
 MAX_DROP_HOLD_S = 0.450
 
-# --- BOOST CONVERTER PWM PRESETS ---
-ARDUINO_490HZ_PERIOD_NS = 2040816
-ARDUINO_490HZ_DUTY_PCT = 45.0
-
-FAST_31KHZ_PERIOD_NS = 32000
-FAST_31KHZ_DUTY_PCT = 15.0
-
-MAX_SAFE_DUTY_PCT = 45.0
-DEFAULT_BOOST_DUTY_PCT = ARDUINO_490HZ_DUTY_PCT
+# --- NEW BOOST CONVERTER SETTINGS (Matches Arduino 20 kHz, 8% duty) ---
+BOOST_FREQ_HZ = 20000.0
+DEFAULT_BOOST_DUTY_PCT = 8.0
+MAX_SAFE_DUTY_PCT = 30.0
+BOOST_RAMP_STEPS = 8         # Smooth soft-start steps
+BOOST_RAMP_STEP_S = 0.010    # 8 * 10ms = 80ms fast soft-start before firing
 
 # --- TIMING CONFIGURATION (Seconds) ---
 LED_MODE_TIMINGS = {
@@ -55,13 +51,12 @@ LED_MODE_TIMINGS = {
     "drop_hold_s": 0.25,
 }
 
-# Tuned for direct 12V supply: firm strikes + fast enough to finish multi-press moves before landing
 SOLENOID_MODE_TIMINGS = {
-    "dpad_press_s": 0.080,             # 80ms firm strike for D-pad
-    "rot_press_s": 0.075,              # 75ms firm strike for A button
-    "release_s": 0.120,                # 120ms reset between different buttons
-    "consecutive_same_extra_s": 0.040, # +40ms (160ms total) for repeated same-button hits
-    "drop_hold_s": 0.180,              # fallback if DROP is dispatched without an explicit hold duration
+    "dpad_press_s": 0.080,
+    "rot_press_s": 0.075,
+    "release_s": 0.120,
+    "consecutive_same_extra_s": 0.040,
+    "drop_hold_s": 0.180,
 }
 
 
@@ -73,17 +68,18 @@ def _parse_action(item):
 
 
 class HardwareBoostPWM:
-    """Drives BCM GPIO 18 (Physical Pin 12) using Linux kernel hardware PWM."""
-    def __init__(self, freq_hz=490, duty_pct=DEFAULT_BOOST_DUTY_PCT, soft_start=True):
+    """Drives BCM GPIO 18 (Physical Pin 12) at 20 kHz ONLY when solenoids are active."""
+    def __init__(self, freq_hz=BOOST_FREQ_HZ, duty_pct=DEFAULT_BOOST_DUTY_PCT):
         self.pwm_dir = None
         self.freq_hz = float(freq_hz)
         self.period_ns = int(round(1e9 / self.freq_hz))
-        safe_pct = max(5.0, min(float(duty_pct), MAX_SAFE_DUTY_PCT))
+        safe_pct = max(1.0, min(float(duty_pct), MAX_SAFE_DUTY_PCT))
         self.duty_pct = safe_pct
         self.duty_ns = int(round(self.period_ns * (safe_pct / 100.0)))
-        self._setup_hardware_pwm(soft_start=soft_start)
+        self.active = False
+        self._init_sysfs()
 
-    def _setup_hardware_pwm(self, soft_start=True):
+    def _init_sysfs(self):
         if not os.path.exists("/sys/class/pwm/pwmchip0"):
             print("Loading hardware PWM overlay on BCM GPIO 18 (Physical Pin 12)...")
             subprocess.run(["sudo", "dtoverlay", "pwm", "pin=18", "func=2"], check=False)
@@ -102,27 +98,48 @@ class HardwareBoostPWM:
             self._write_sysfs(f"{chip_path}/export", "0")
             time.sleep(0.1)
 
+        # Configure period and leave OFF at idle so the capacitor never overcharges
         self._write_sysfs(f"{self.pwm_dir}/enable", "0")
         try:
             self._write_sysfs(f"{self.pwm_dir}/duty_cycle", "0")
         except Exception:
             pass
         self._write_sysfs(f"{self.pwm_dir}/period", str(self.period_ns))
-        self._write_sysfs(f"{self.pwm_dir}/enable", "1")
-
-        if soft_start and self.duty_pct > 25.0:
-            ramp_steps = [p for p in (20.0, 30.0, 38.0) if p < self.duty_pct] + [self.duty_pct]
-            for pct in ramp_steps:
-                step_ns = int(round(self.period_ns * (pct / 100.0)))
-                self._write_sysfs(f"{self.pwm_dir}/duty_cycle", str(step_ns))
-                time.sleep(0.15)
-        else:
-            self._write_sysfs(f"{self.pwm_dir}/duty_cycle", str(self.duty_ns))
-
         print(
-            f"Boost PWM ONLINE on GPIO 18 "
-            f"({self.freq_hz:.0f} Hz, {self.duty_pct:.1f}% duty | period={self.period_ns}ns, duty={self.duty_ns}ns)!"
+            f"Boost PWM READY (idle OFF) on GPIO 18 "
+            f"({self.freq_hz:.0f} Hz, target {self.duty_pct:.1f}% duty)"
         )
+
+    def start(self, cancel_ev=None):
+        """Soft-starts the 20 kHz boost PWM right before a solenoid sequence."""
+        if not self.pwm_dir or self.active:
+            return
+        self._write_sysfs(f"{self.pwm_dir}/duty_cycle", "0")
+        self._write_sysfs(f"{self.pwm_dir}/enable", "1")
+        self.active = True
+
+        for step in range(1, BOOST_RAMP_STEPS + 1):
+            if cancel_ev is not None and cancel_ev.is_set():
+                self.stop()
+                return
+            step_ns = int(round(self.duty_ns * (step / float(BOOST_RAMP_STEPS))))
+            self._write_sysfs(f"{self.pwm_dir}/duty_cycle", str(step_ns))
+            if cancel_ev is not None:
+                if cancel_ev.wait(BOOST_RAMP_STEP_S):
+                    self.stop()
+                    return
+            else:
+                time.sleep(BOOST_RAMP_STEP_S)
+
+    def stop(self):
+        """Immediately turns off the 20 kHz boost PWM so the cap doesn't overcharge."""
+        if self.pwm_dir and os.path.exists(self.pwm_dir):
+            try:
+                self._write_sysfs(f"{self.pwm_dir}/duty_cycle", "0")
+                self._write_sysfs(f"{self.pwm_dir}/enable", "0")
+            except Exception as e:
+                print(f"Error stopping PWM: {e}")
+        self.active = False
 
     def _write_sysfs(self, path, value):
         try:
@@ -131,18 +148,9 @@ class HardwareBoostPWM:
         except PermissionError:
             subprocess.run(["sudo", "sh", "-c", f"echo {value} > {path}"], check=True)
 
-    def stop(self):
-        if self.pwm_dir and os.path.exists(self.pwm_dir):
-            try:
-                self._write_sysfs(f"{self.pwm_dir}/duty_cycle", "0")
-                self._write_sysfs(f"{self.pwm_dir}/enable", "0")
-                print("Boost Converter Hardware PWM safely turned OFF.")
-            except Exception as e:
-                print(f"Error stopping PWM: {e}")
-
 
 class HardwareController:
-    def __init__(self, use_solenoid_timings=False, boost_duty_pct=None, boost_freq_hz=490):
+    def __init__(self, use_solenoid_timings=False, boost_duty_pct=None, boost_freq_hz=BOOST_FREQ_HZ):
         self.use_solenoids = use_solenoid_timings
         self.timings = dict(SOLENOID_MODE_TIMINGS if use_solenoid_timings else LED_MODE_TIMINGS)
         self.cmd_queue = queue.Queue()
@@ -156,7 +164,7 @@ class HardwareController:
         self._cancel_ev = threading.Event()
 
         if boost_duty_pct is None:
-            boost_duty_pct = DEFAULT_BOOST_DUTY_PCT if boost_freq_hz <= 2000 else FAST_31KHZ_DUTY_PCT
+            boost_duty_pct = DEFAULT_BOOST_DUTY_PCT
 
         if GPIO_BACKEND == "GPIOZERO":
             for name, pin in BUTTON_PINS.items():
@@ -174,12 +182,8 @@ class HardwareController:
         if self.use_solenoids and ENABLE_BOOST_PWM and GPIO_BACKEND != "MOCK":
             try:
                 self.boost_pwm = HardwareBoostPWM(freq_hz=boost_freq_hz, duty_pct=boost_duty_pct)
-                print("Pre-charging boost capacitor C2 for 1.0s to reach full voltage...")
-                time.sleep(1.0)
             except Exception as e:
-                print(f"Could not start HardwareBoostPWM on GPIO 18: {e}")
-        elif self.use_solenoids:
-            print("Direct 12V mode: Boost PWM on GPIO 18 is OFF.")
+                print(f"Could not initialize HardwareBoostPWM on GPIO 18: {e}")
 
         self.worker = threading.Thread(target=self._worker_loop, daemon=True)
         self.worker.start()
@@ -205,11 +209,10 @@ class HardwareController:
         return float(self.timings["rot_press_s"])
 
     def estimate_sequence_s(self, actions):
-        """Time from first strike start until last strike finishes (end of last press)."""
         if not actions:
             return 0.0
         parsed = [_parse_action(a) for a in actions]
-        total = 0.0
+        total = (BOOST_RAMP_STEPS * BOOST_RAMP_STEP_S) if self.boost_pwm is not None else 0.0
         for idx, (action, custom_hold) in enumerate(parsed):
             total += self._hold_for(action, custom_hold)
             if idx + 1 < len(parsed):
@@ -250,13 +253,13 @@ class HardwareController:
                 break
 
     def cancel(self):
-        """Immediately aborts any in-progress or queued solenoid sequence (including an active DROP hold)
-        so stale presses can never bleed into the next spawned piece."""
         with self._lock:
             self._gen += 1
             self._cancel_ev.set()
             self._drain_queue()
         self._all_off()
+        if self.boost_pwm is not None:
+            self.boost_pwm.stop()
 
     def dispatch_sequence(self, actions):
         if not actions:
@@ -304,6 +307,10 @@ class HardwareController:
 
             self._busy = True
             try:
+                # Turn boost PWM ON (soft-start) ONLY for this solenoid sequence
+                if self.boost_pwm is not None:
+                    self.boost_pwm.start(cancel_ev=self._cancel_ev)
+
                 for idx, (action, custom_hold) in enumerate(sequence):
                     if not self.running or self._cancel_ev.is_set() or gen != self._gen:
                         break
@@ -329,14 +336,15 @@ class HardwareController:
                         break
             finally:
                 self._all_off()
+                # Immediately turn boost PWM OFF when idle so capacitor never overcharges!
+                if self.boost_pwm is not None:
+                    self.boost_pwm.stop()
                 self._busy = False
                 self.cmd_queue.task_done()
 
     def cleanup(self):
         self.running = False
         self.cancel()
-        if self.boost_pwm is not None:
-            self.boost_pwm.stop()
         if GPIO_BACKEND == "GPIOZERO":
             for dev in self.devices.values():
                 dev.close()
@@ -346,8 +354,8 @@ class HardwareController:
 
 if __name__ == "__main__":
     ap = argparse.ArgumentParser()
-    ap.add_argument("--solenoids", action="store_true", help="Enable solenoid timings")
-    ap.add_argument("--freq", type=float, default=490.0)
+    ap.add_argument("--solenoids", action="store_true", help="Enable solenoid timings + on-demand 20kHz boost")
+    ap.add_argument("--freq", type=float, default=BOOST_FREQ_HZ)
     ap.add_argument("--boost-duty", type=float, default=DEFAULT_BOOST_DUTY_PCT)
     ap.add_argument("--strike-ms", type=float, default=None)
     ap.add_argument("--recharge-ms", type=float, default=None)
@@ -365,12 +373,12 @@ if __name__ == "__main__":
         ctrl.timings["release_s"] = args.recharge_ms / 1000.0
 
     try:
-        print("\nTesting the 4 Active Solenoids on 12V (LEFT, RIGHT, ROTATE_CW, DROP):")
+        print("\nTesting the 4 Active Solenoids with on-demand 20kHz boost (8% duty):")
         for move in ["LEFT", "RIGHT", "ROTATE_CW", ("DROP", 0.15)]:
             name = move[0] if isinstance(move, tuple) else move
             print(f"  -> Striking {move} (BCM GPIO {BUTTON_PINS[name]})")
             ctrl.dispatch_sequence([move])
-            time.sleep(0.6)
+            time.sleep(0.8)
         print("Hardware Test Complete!")
     except KeyboardInterrupt:
         print("\nStopped by user.")
