@@ -1,6 +1,6 @@
 """
 tetris_ai_v2.py  --  Fast bitboard AI locked to a Column 9 Tetris well with strict hole avoidance,
-plus get_landing_row() and live fall-speed time budgeting for tetris_test.py.
+get_landing_row(), live fall-speed time budgeting, and high-stack fast-move preference.
 """
 from tetris_shapes import SHAPES, rotate_piece
 
@@ -30,7 +30,7 @@ W_HIGH_STACK = {
     'lines_2': 80.0,
     'lines_3': 160.0,
     'lines_4': 600.0,
-    'move_cost': -0.002,
+    'move_cost': -4.5,      # Strongly favors fast, reachable moves when high up
 }
 
 LOOKAHEAD_BLEND = 0.20
@@ -202,7 +202,7 @@ def _enumerate(rows, name, weights, with_cost=False):
             after, n = _clear(placed)
             sc = _score_state(after, n, weights)
             if with_cost:
-                sc += weights['move_cost'] * (abs(x - SPAWN_COL.get(name, 4)) + (rot if rot < 3 else 1))
+                sc += weights['move_cost'] * (abs(x - SPAWN_COL.get(name, 4)) + rot)
             out.append((sc, (rot, x), placed, after))
     return out
 
