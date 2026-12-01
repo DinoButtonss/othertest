@@ -37,7 +37,7 @@ MAX_DROP_HOLD_S = 0.450
 
 # --- NEW BOOST CONVERTER SETTINGS (Matches Arduino 20 kHz, 8% duty) ---
 BOOST_FREQ_HZ = 20000.0
-DEFAULT_BOOST_DUTY_PCT = 8.0
+DEFAULT_BOOST_DUTY_PCT = 12.0
 MAX_SAFE_DUTY_PCT = 30.0
 BOOST_RAMP_STEPS = 8         # Smooth soft-start steps
 BOOST_RAMP_STEP_S = 0.010    # 8 * 10ms = 80ms fast soft-start
