@@ -625,7 +625,7 @@ def parse_args():
     ap.add_argument("--camera-index", type=int, default=0)
     ap.add_argument("--size", default="1280x720", help="camera capture size; must match calibrate.py")
     ap.add_argument("--fps", type=int, default=30, help="camera capture fps")
-    ap.add_argument("--solenoids", action="store_true", help="use real solenoid timings (default: LED timings)")
+    ap.add_argument("--solenoids", action="store_true", default=True, help="use real solenoid timings (default: ON)")
     ap.add_argument("--boost-duty", type=float, default=DEFAULT_BOOST_DUTY_PCT)
     ap.add_argument("--strike-ms", type=float, default=None, help="override solenoid strike duration in ms")
     ap.add_argument("--recharge-ms", type=float, default=None, help="override solenoid release delay in ms")
