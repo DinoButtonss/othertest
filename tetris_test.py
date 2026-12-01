@@ -342,7 +342,7 @@ class Bot:
     ALIGN_FRAMES = 5
 
     def __init__(self, cal, hw, ai_name='v2', use_next='auto', next_wait=0.22, log_path=None, verbose=True,
-                 autoalign=True, sync_align=False, force_3cw=True, time_budget='auto',
+                 autoalign=True, sync_align=False, force_3cw=True, time_budget='off',
                  enable_drop=True, max_drop_s=0.450):
         self.board_corners = np.array(cal["board_corners"], dtype=np.float32)
         self.reader = BoardReader(self.board_corners)
@@ -634,7 +634,7 @@ def parse_args():
     ap.add_argument("--no-hw", action="store_true", help="never touch hardware (print button presses)")
     ap.add_argument("--ai", choices=["v2", "legacy"], default="v2")
     ap.add_argument("--use-next", choices=["auto", "on", "off"], default="auto")
-    ap.add_argument("--time-budget", choices=["auto", "on", "off"], default="auto")
+    ap.add_argument("--time-budget", choices=["auto", "on", "off"], default="off")
     ap.add_argument("--force-3cw", action="store_true", default=True,
                     help="always use 3x ROTATE_CW instead of ROTATE_CCW (default: enabled)")
     ap.add_argument("--record", nargs="?", const="auto", default=None, help="save raw frames (no overlay)")
