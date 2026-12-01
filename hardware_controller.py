@@ -35,13 +35,13 @@ ENABLE_BOOST_PWM = True   # ON-DEMAND: only switches while firing solenoids!
 MIN_DROP_HOLD_S = 0.080
 MAX_DROP_HOLD_S = 0.450
 
-# --- NEW BOOST CONVERTER SETTINGS (Matches Arduino 20 kHz, 8% duty) ---
+# --- BOOST CONVERTER SETTINGS (20 kHz, 12% duty, fast pre-charge) ---
 BOOST_FREQ_HZ = 20000.0
 DEFAULT_BOOST_DUTY_PCT = 12.0
 MAX_SAFE_DUTY_PCT = 30.0
-BOOST_RAMP_STEPS = 8         # Smooth soft-start steps
-BOOST_RAMP_STEP_S = 0.010    # 8 * 10ms = 80ms fast soft-start
-BOOST_PRECHARGE_S = 0.150    # Hold at 8% duty for 150ms so cap hits ~12V BEFORE first strike
+BOOST_RAMP_STEPS = 4         # 4 * 10ms = 40ms soft-start
+BOOST_RAMP_STEP_S = 0.010
+BOOST_PRECHARGE_S = 0.080    # 80ms pre-charge at 12% duty before first strike
 
 # --- TIMING CONFIGURATION (Seconds) ---
 LED_MODE_TIMINGS = {
@@ -53,10 +53,10 @@ LED_MODE_TIMINGS = {
 }
 
 SOLENOID_MODE_TIMINGS = {
-    "dpad_press_s": 0.090,
-    "rot_press_s": 0.090,
-    "release_s": 0.120,
-    "consecutive_same_extra_s": 0.040,
+    "dpad_press_s": 0.085,
+    "rot_press_s": 0.085,
+    "release_s": 0.095,
+    "consecutive_same_extra_s": 0.030,
     "drop_hold_s": 0.180,
 }
 
@@ -132,7 +132,6 @@ class HardwareBoostPWM:
             else:
                 time.sleep(BOOST_RAMP_STEP_S)
 
-        # Let the capacitor finish charging to ~12V before firing the first solenoid
         if BOOST_PRECHARGE_S > 0:
             if cancel_ev is not None:
                 if cancel_ev.wait(BOOST_PRECHARGE_S):
@@ -205,7 +204,7 @@ class HardwareController:
         return float(
             self.timings["dpad_press_s"]
             + self.timings["release_s"]
-            + self.timings.get("consecutive_same_extra_s", 0.040)
+            + self.timings.get("consecutive_same_extra_s", 0.030)
         )
 
     def _hold_for(self, action, custom_hold=None):
@@ -232,7 +231,7 @@ class HardwareController:
             if idx + 1 < len(parsed):
                 wait = self.timings["release_s"]
                 if parsed[idx + 1][0] == action:
-                    wait += self.timings.get("consecutive_same_extra_s", 0.040)
+                    wait += self.timings.get("consecutive_same_extra_s", 0.030)
                 total += wait
         return total
 
@@ -345,7 +344,7 @@ class HardwareController:
                     next_action = sequence[idx + 1][0] if idx + 1 < len(sequence) else None
                     wait_time = self.timings["release_s"]
                     if next_action == action:
-                        wait_time += self.timings.get("consecutive_same_extra_s", 0.040)
+                        wait_time += self.timings.get("consecutive_same_extra_s", 0.030)
                     if self._cancel_ev.wait(wait_time):
                         break
             finally:
@@ -389,7 +388,7 @@ if __name__ == "__main__":
         ctrl.timings["release_s"] = args.recharge_ms / 1000.0
 
     try:
-        print("\nTesting the 4 Active Solenoids with on-demand 20kHz boost (8% duty):")
+        print(f"\nTesting the 4 Active Solenoids with on-demand 20kHz boost ({args.boost_duty:.1f}% duty):")
         for move in ["LEFT", "RIGHT", "ROTATE_CW", ("DROP", 0.15)]:
             name = move[0] if isinstance(move, tuple) else move
             print(f"  -> Striking {move} (BCM GPIO {BUTTON_PINS[name]})")
