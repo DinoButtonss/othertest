@@ -339,7 +339,7 @@ class SpawnEvent:
 class SpawnTracker:
     """Turns a stream of occupancy grids into 'a new piece appeared' events."""
 
-    def __init__(self, confirm_s=0.10, min_confirm_frames=3, rearm_empty_s=0.15):
+    def __init__(self, confirm_s=0.05, min_confirm_frames=2, rearm_empty_s=0.04):
         self.confirm_s = confirm_s
         self.min_confirm_frames = min_confirm_frames
         self.rearm_empty_s = rearm_empty_s
@@ -373,9 +373,9 @@ class SpawnTracker:
 
     # cover thresholds tried, strictest first, when looking for a freshly spawned piece
     SPAWN_LEVELS = (0.68, 0.55, 0.42, 0.30)
-    ZONE_ROWS = 4      # spawn area that must be empty before a spawn can be detected (rows 0..ZONE_ROWS-1)
-    NEW_ROWS = 6       # rows searched for the 4 new cells
-    MAX_R0 = 3         # highest row index the piece's top may be on when first seen
+    ZONE_ROWS = 2      # was 4: only require the top 2 rows to clear before re-arming
+    NEW_ROWS = 6
+    MAX_R0 = 3
 
     def update(self, obs, t):
         """obs: BoardObservation.  Returns a SpawnEvent or None."""
