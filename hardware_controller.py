@@ -40,7 +40,8 @@ BOOST_FREQ_HZ = 20000.0
 DEFAULT_BOOST_DUTY_PCT = 8.0
 MAX_SAFE_DUTY_PCT = 30.0
 BOOST_RAMP_STEPS = 8         # Smooth soft-start steps
-BOOST_RAMP_STEP_S = 0.010    # 8 * 10ms = 80ms fast soft-start before firing
+BOOST_RAMP_STEP_S = 0.010    # 8 * 10ms = 80ms fast soft-start
+BOOST_PRECHARGE_S = 0.150    # Hold at 8% duty for 150ms so cap hits ~12V BEFORE first strike
 
 # --- TIMING CONFIGURATION (Seconds) ---
 LED_MODE_TIMINGS = {
@@ -52,8 +53,8 @@ LED_MODE_TIMINGS = {
 }
 
 SOLENOID_MODE_TIMINGS = {
-    "dpad_press_s": 0.080,
-    "rot_press_s": 0.075,
+    "dpad_press_s": 0.090,
+    "rot_press_s": 0.090,
     "release_s": 0.120,
     "consecutive_same_extra_s": 0.040,
     "drop_hold_s": 0.180,
@@ -111,7 +112,7 @@ class HardwareBoostPWM:
         )
 
     def start(self, cancel_ev=None):
-        """Soft-starts the 20 kHz boost PWM right before a solenoid sequence."""
+        """Soft-starts the 20 kHz boost PWM and pre-charges the cap right before a solenoid sequence."""
         if not self.pwm_dir or self.active:
             return
         self._write_sysfs(f"{self.pwm_dir}/duty_cycle", "0")
@@ -130,6 +131,15 @@ class HardwareBoostPWM:
                     return
             else:
                 time.sleep(BOOST_RAMP_STEP_S)
+
+        # Let the capacitor finish charging to ~12V before firing the first solenoid
+        if BOOST_PRECHARGE_S > 0:
+            if cancel_ev is not None:
+                if cancel_ev.wait(BOOST_PRECHARGE_S):
+                    self.stop()
+                    return
+            else:
+                time.sleep(BOOST_PRECHARGE_S)
 
     def stop(self):
         """Immediately turns off the 20 kHz boost PWM so the cap doesn't overcharge."""
@@ -150,7 +160,7 @@ class HardwareBoostPWM:
 
 
 class HardwareController:
-    def __init__(self, use_solenoid_timings=False, boost_duty_pct=None, boost_freq_hz=BOOST_FREQ_HZ):
+    def __init__(self, use_solenoid_timings=True, boost_duty_pct=None, boost_freq_hz=BOOST_FREQ_HZ):
         self.use_solenoids = use_solenoid_timings
         self.timings = dict(SOLENOID_MODE_TIMINGS if use_solenoid_timings else LED_MODE_TIMINGS)
         self.cmd_queue = queue.Queue()
@@ -212,7 +222,11 @@ class HardwareController:
         if not actions:
             return 0.0
         parsed = [_parse_action(a) for a in actions]
-        total = (BOOST_RAMP_STEPS * BOOST_RAMP_STEP_S) if self.boost_pwm is not None else 0.0
+        total = (
+            (BOOST_RAMP_STEPS * BOOST_RAMP_STEP_S + BOOST_PRECHARGE_S)
+            if self.boost_pwm is not None
+            else 0.0
+        )
         for idx, (action, custom_hold) in enumerate(parsed):
             total += self._hold_for(action, custom_hold)
             if idx + 1 < len(parsed):
@@ -307,7 +321,7 @@ class HardwareController:
 
             self._busy = True
             try:
-                # Turn boost PWM ON (soft-start) ONLY for this solenoid sequence
+                # Turn boost PWM ON (soft-start + pre-charge) ONLY for this solenoid sequence
                 if self.boost_pwm is not None:
                     self.boost_pwm.start(cancel_ev=self._cancel_ev)
 
@@ -354,7 +368,9 @@ class HardwareController:
 
 if __name__ == "__main__":
     ap = argparse.ArgumentParser()
-    ap.add_argument("--solenoids", action="store_true", help="Enable solenoid timings + on-demand 20kHz boost")
+    ap.add_argument("--solenoids", action="store_true", default=True,
+                    help="Enable solenoid timings + on-demand 20kHz boost (default: ON)")
+    ap.add_argument("--led", action="store_true", help="Use slower LED test timings instead of solenoids")
     ap.add_argument("--freq", type=float, default=BOOST_FREQ_HZ)
     ap.add_argument("--boost-duty", type=float, default=DEFAULT_BOOST_DUTY_PCT)
     ap.add_argument("--strike-ms", type=float, default=None)
@@ -362,7 +378,7 @@ if __name__ == "__main__":
     args = ap.parse_args()
 
     ctrl = HardwareController(
-        use_solenoid_timings=args.solenoids,
+        use_solenoid_timings=(args.solenoids and not args.led),
         boost_duty_pct=args.boost_duty,
         boost_freq_hz=args.freq
     )
@@ -378,7 +394,7 @@ if __name__ == "__main__":
             name = move[0] if isinstance(move, tuple) else move
             print(f"  -> Striking {move} (BCM GPIO {BUTTON_PINS[name]})")
             ctrl.dispatch_sequence([move])
-            time.sleep(0.8)
+            time.sleep(0.9)
         print("Hardware Test Complete!")
     except KeyboardInterrupt:
         print("\nStopped by user.")
